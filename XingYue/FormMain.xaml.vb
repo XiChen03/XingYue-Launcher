@@ -1,4 +1,4 @@
-﻿Imports System.ComponentModel
+Imports System.ComponentModel
 Imports System.Windows.Interop
 
 Public Class FormMain
@@ -11,6 +11,15 @@ Public Class FormMain
         Dim FeatureList As New List(Of KeyValuePair(Of Integer, String))
         '统计更新日志条目
         If BuildType = BuildTypes.Release Then
+            If LastVersion < 415 Then 'Release 1.2.0
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(5, "新增：Mod、资源包与光影一键安装，自动选择当前游戏版本的兼容版本，并自动补齐缺失的必需前置"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(4, "新增：搜索结果与版本列表标记 已安装、可更新、已禁用，可直接更新或重新安装"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(3, "新增：版本、加载器、类型筛选支持多选，输入或修改筛选后自动搜索"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(2, "优化：网络请求超时更短，失败时自动切换备用地址或镜像源"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(2, "优化：日志记录启动各阶段与慢速网络请求耗时，便于排查启动缓慢"))
+                FeatureCount += 5
+                BugCount += 3
+            End If
             If LastVersion < 413 Then 'Release 2.99.0.0
                 FeatureList.Add(New KeyValuePair(Of Integer, String)(5, "删除：为遵守相关法律法规，XingYue Launcher暂时不再提供 MC 下载功能，非常抱歉 qwq……"))
             End If
@@ -103,6 +112,15 @@ Public Class FormMain
             '3：BUG+ IMP* FEAT-
             '2：BUG* IMP-
             '1：BUG-
+            If LastVersion < 416 Then 'Snapshot 1.2.0
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(5, "新增：Mod、资源包与光影一键安装，自动选择当前游戏版本的兼容版本，并自动补齐缺失的必需前置"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(4, "新增：搜索结果与版本列表标记 已安装、可更新、已禁用，可直接更新或重新安装"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(3, "新增：版本、加载器、类型筛选支持多选，输入或修改筛选后自动搜索"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(2, "优化：网络请求超时更短，失败时自动切换备用地址或镜像源"))
+                FeatureList.Add(New KeyValuePair(Of Integer, String)(2, "优化：日志记录启动各阶段与慢速网络请求耗时，便于排查启动缓慢"))
+                FeatureCount += 5
+                BugCount += 3
+            End If
             If LastVersion < 414 Then 'Snapshot 2.99.0.0
                 FeatureList.Add(New KeyValuePair(Of Integer, String)(5, "删除：为遵守相关法律法规，XingYue Launcher暂时不再提供 MC 下载功能，非常抱歉 qwq……"))
             End If
