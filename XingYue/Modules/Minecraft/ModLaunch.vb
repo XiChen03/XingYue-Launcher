@@ -1,4 +1,4 @@
-﻿Public Module ModLaunch
+Public Module ModLaunch
 
 #Region "开始"
 
@@ -106,10 +106,13 @@
     Private Sub McLaunchStart(Loader As LoaderTask(Of McLaunchOptions, Object))
         '开始动画
         RunInUiWait(AddressOf FrmLaunchLeft.PageChangeToLaunching)
+        Dim LaunchOverallStart As Long = GetTimeMs()
         '预检测（预检测的错误将直接抛出）
         Try
+            Dim PrecheckStart As Long = GetTimeMs()
             McLaunchPrecheck()
             McLaunchLog("预检测已通过")
+            Logger.Info($"[启动耗时] 预检测：{GetTimeMs() - PrecheckStart} ms")
         Catch ex As Exception
             If Not ex.IsCanceled Then Hint(ex.Message, HintType.Red)
             Throw
@@ -143,6 +146,25 @@
                     Loaders.Insert(3, New LoaderTask(Of Integer, Integer)("内存优化", AddressOf McLaunchMemoryOptimize) With {.ProgressWeight = 30})
                 Case 2 '关闭
             End Select
+            '记录各阶段耗时，便于排查启动缓慢
+            Dim StageStartTimes As New Dictionary(Of LoaderBase, Long)
+            For Each StageLoader As LoaderBase In Loaders
+                AddHandler StageLoader.OnStateChangedThread,
+                Sub(L As LoaderBase, NewState As LoadState, OldState As LoadState)
+                    Select Case NewState
+                        Case LoadState.Loading
+                            SyncLock StageStartTimes
+                                StageStartTimes(L) = GetTimeMs()
+                            End SyncLock
+                        Case LoadState.Finished, LoadState.Failed, LoadState.Canceled
+                            Dim StageStart As Long = 0
+                            SyncLock StageStartTimes
+                                If StageStartTimes.ContainsKey(L) Then StageStart = StageStartTimes(L)
+                            End SyncLock
+                            If StageStart > 0 Then Logger.Info($"[启动耗时] {L.Name}：{GetTimeMs() - StageStart} ms（{NewState}）")
+                    End Select
+                End Sub
+            Next
             Dim LaunchLoader As New LoaderCombo(Of Object)("Minecraft 启动", Loaders) With {.Show = False}
             If McLoginLoader.State = LoadState.Finished Then McLoginLoader.State = LoadState.Waiting '要求重启登录主加载器，它会自行决定是否启动副加载器
             '等待加载器执行并更新 UI
@@ -156,6 +178,7 @@
                 Thread.Sleep(100)
             Loop
             FrmLaunchLeft.Dispatcher.Invoke(AddressOf FrmLaunchLeft.LaunchingRefresh)
+            Logger.Info($"[启动耗时] 启动流程总耗时：{GetTimeMs() - LaunchOverallStart} ms，结果：{LaunchLoader.State}")
             '成功与失败处理
             Select Case LaunchLoader.State
                 Case LoadState.Finished

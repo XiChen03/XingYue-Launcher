@@ -1,4 +1,4 @@
-﻿Public Class MyResourceItem
+Public Class MyResourceItem
 
 #Region "基础属性"
     Public Uuid As Integer = GetUuid()
@@ -122,10 +122,29 @@
     '鼠标点击判定
     Private IsMouseDown As Boolean = False
     Private Sub Button_MouseDown(sender As Object, e As MouseButtonEventArgs) Handles Me.PreviewMouseLeftButtonDown
+        If BtnQuickInstall.IsMouseOver Then Return
         If IsMouseOver AndAlso CanInteraction Then IsMouseDown = True
     End Sub
     Private Sub Button_MouseLeave(sender As Object, e As Object) Handles Me.MouseLeave, Me.PreviewMouseLeftButtonUp
         IsMouseDown = False
+    End Sub
+
+    '一键安装按钮
+    Public Event QuickInstall(sender As Object, e As EventArgs)
+    Private Sub BtnQuickInstall_Loaded(sender As Object, e As RoutedEventArgs) Handles BtnQuickInstall.Loaded
+        BtnQuickInstall.Logo = Logo.IconButtonArrowDown
+    End Sub
+    Private Sub BtnQuickInstall_Click(sender As Object, e As EventArgs) Handles BtnQuickInstall.Click
+        RaiseEvent QuickInstall(Me, e)
+    End Sub
+    ''' <summary>显示或隐藏一键安装按钮，并自动为描述文本留出间距。</summary>
+    Public Sub SetQuickInstallAvailable(Available As Boolean, Optional ToolTipText As String = "安装")
+        BtnQuickInstall.Visibility = If(Available, Visibility.Visible, Visibility.Collapsed)
+        LabInfo.Margin = If(Available, New Thickness(0, 0, 38, 0.5), New Thickness(0, 0, 3, 0.5))
+        If Available Then
+            BtnQuickInstall.Logo = Logo.IconButtonArrowDown
+            BtnQuickInstall.ToolTip = ToolTipText
+        End If
     End Sub
 
 #End Region

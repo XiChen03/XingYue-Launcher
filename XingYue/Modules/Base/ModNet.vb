@@ -13,11 +13,14 @@ Public Module ModNet
             Optional Encoding As Encoding = Nothing, Optional SimulateBrowserHeaders As Boolean = False, Optional MakeLog As Boolean = True) As String
         If Method Is Nothing Then Method = HttpMethod.Get
         If MakeLog Then Logger.Info($"发起网络请求（{Method.Method}，{Url}），最大超时 {Timeout}")
+        Dim RequestStart As Long = GetTimeMs()
         Try
             Dim HeaderDictionary = If(Headers, {}).ToDictionary
             If ContentType IsNot Nothing Then HeaderDictionary("Content-Type") = ContentType
             If Accept IsNot Nothing Then HeaderDictionary("Accept") = Accept
             Dim Result = SendRequest(Url, Method, Content, HeaderDictionary, Timeout:=Timeout, Encoding:=Encoding, SimulateBrowserHeaders:=SimulateBrowserHeaders).GetString(Encoding)
+            Dim Elapsed As Long = GetTimeMs() - RequestStart
+            If MakeLog AndAlso Elapsed >= 2500 Then Logger.Info($"[网络耗时] {Method.Method} {Url} 耗时 {Elapsed} ms")
             '检查结果是否为完整 JSON（在 #6683 中可能返回空，在被 GFW 截断时可能不完整）
             '在此处检查并报错，可以让 NetRequestByClientRetry 等方法进行重试
             If RequireJson Then
@@ -48,19 +51,22 @@ Public Module ModNet
         Dim RetryCount As Integer = 0
         Dim RetryException As Exception = Nothing
         Dim StartTime As Long = GetTimeMs()
+        Dim RetryUrl As String = Nothing
         Try
 Retry:
             Select Case RetryCount
                 Case 0 '正常尝试
-                    Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 10000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
-                Case 1 '慢速重试
-                    Thread.Sleep(500)
-                    Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 30000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
+                    Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 8000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
+                Case 1 '慢速重试，优先走备用地址或镜像
+                    If RetryUrl Is Nothing Then RetryUrl = GetRetryUrl(Url, BackupUrl)
+                    Thread.Sleep(300)
+                    Return NetRequestByClient(RetryUrl, Method, Content, ContentType, Accept, 15000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
                 Case Else '快速重试
                     If GetTimeMs() - StartTime > 5500 Then
                         '若前两次加载耗费 5 秒以上，才进行重试
-                        Thread.Sleep(500)
-                        Return NetRequestByClient(Url, Method, Content, ContentType, Accept, 4000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
+                        If RetryUrl Is Nothing Then RetryUrl = GetRetryUrl(Url, BackupUrl)
+                        Thread.Sleep(300)
+                        Return NetRequestByClient(RetryUrl, Method, Content, ContentType, Accept, 4000, Headers, RequireJson, Encoding, SimulateBrowserHeaders)
                     Else
                         Throw RetryException
                     End If
@@ -85,6 +91,20 @@ Retry:
                     Throw
             End Select
         End Try
+    End Function
+    ''' <summary>获取重试时使用的地址：优先显式传入的备用地址，其次自动匹配的镜像站。</summary>
+    Private Function GetRetryUrl(Url As String, BackupUrl As String) As String
+        If Not String.IsNullOrEmpty(BackupUrl) Then Return BackupUrl
+        Try
+            Dim Mirrors As List(Of String) = DownloadHelper.MirrorUrls(Url)
+            If Mirrors.Any() Then
+                Logger.Info($"重试时改用镜像地址：{Mirrors(0)}")
+                Return Mirrors(0)
+            End If
+        Catch ex As Exception
+            Logger.Warn(ex, "获取镜像地址失败")
+        End Try
+        Return Url
     End Function
     ''' <summary>
     ''' 生成数个线程，同时发送网络请求并获取返回内容。

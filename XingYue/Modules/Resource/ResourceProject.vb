@@ -452,7 +452,8 @@ Public Class ResourceProject
     ''' <summary>
     ''' 将当前工程信息实例化为控件。
     ''' </summary>
-    Public Function ToResourceItem(ShowMcVersionDesc As Boolean, ShowLoaderDesc As Boolean) As MyVirtualizingElement(Of MyResourceItem)
+    Public Function ToResourceItem(ShowMcVersionDesc As Boolean, ShowLoaderDesc As Boolean,
+                                   Optional QuickInstallHandler As MyResourceItem.QuickInstallEventHandler = Nothing) As MyVirtualizingElement(Of MyResourceItem)
         '获取版本描述
         Dim GameVersionDescription As String
         If Drops Is Nothing OrElse Not Drops.Any() Then
@@ -563,6 +564,10 @@ Public Class ResourceProject
             NewItem.LabDownload.Text =
                 If(DownloadCount > 100000000, Math.Round(DownloadCount / 100000000, 2) & " 亿",
                 If(DownloadCount > 100000, Math.Floor(DownloadCount / 10000) & " 万", DownloadCount))
+            If QuickInstallHandler IsNot Nothing AndAlso ModInstaller.GetResourceType(Me) <> 0 Then
+                NewItem.SetQuickInstallAvailable(True)
+                AddHandler NewItem.QuickInstall, QuickInstallHandler
+            End If
             Return NewItem
         End Function) With {.Height = 64}
     End Function

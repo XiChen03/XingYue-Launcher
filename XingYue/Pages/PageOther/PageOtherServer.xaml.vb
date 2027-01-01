@@ -1018,8 +1018,8 @@ Public Class PageOtherServer
         Dim Request As New ResourceSearcher.SearchRequest(
             If(_PluginIsMod, ResourceTypes.Mod, ResourceTypes.Mod), _ResourceStorage, 40)
         Request.SearchText = If(TextModQuery.Text, "").Trim()
-        Request.GameVersion = If(Version = "", Nothing, Version)
-        Request.Tag = ""
+        Request.GameVersions = If(Version = "", Array.Empty(Of String)(), {Version})
+        Request.Tags = Array.Empty(Of String)()
         Request.ModLoaders = SelectedModLoaders()
         '服务端插件在 CurseForge 里大多是模组加载器版本，Bukkit / Paper 构建只在 Modrinth 上有
         Request.Sources = If(_PluginIsMod, ResourcePlatforms.Any, ResourcePlatforms.Modrinth)

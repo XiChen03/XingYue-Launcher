@@ -1,4 +1,5 @@
-Imports System.Windows.Markup
+﻿Imports System.Windows.Markup
+Imports System.Windows.Threading
 
 <ContentProperty("SearchTags")>
 Public Class PageResource
@@ -56,6 +57,10 @@ Public Class PageResource
             If _Type = Value Then Return
             _Type = Value
             BtnSearchInstallModPack.Visibility = If(Value = ResourceTypes.ModPack, Visibility.Visible, Visibility.Collapsed)
+            If BtnFilterLoader IsNot Nothing Then
+                BtnFilterLoader.Visibility = If(Value = ResourceTypes.Mod, Visibility.Visible, Visibility.Collapsed)
+                If Value <> ResourceTypes.Mod Then SelectedLoaders = ModLoaders.None
+            End If
         End Set
     End Property
     Private _Type As ResourceTypes = -1
@@ -76,32 +81,47 @@ Public Class PageResource
     '在点击 MyResourceItem 时会获取 Loader 的输入，以使资源详情页面可以应用相同的筛选项
     Public Loader As LoaderTask(Of ResourceSearcher.SearchRequest, Integer) = ResourceSearcher.GetLoader(AddressOf LoaderInput)
 
+    '多选筛选状态
+    Public SelectedGameVersions As New List(Of String)
+    Public SelectedLoaders As ModLoaders = ModLoaders.None
+    Public SelectedTags As New List(Of String)
+    Private AutoSearchTimer As DispatcherTimer
+    Private SuppressAutoSearch As Boolean = False
+
     Private Sub PageResource_Loaded(sender As Object, e As EventArgs) Handles Me.Loaded
+        If AutoSearchTimer Is Nothing Then
+            AutoSearchTimer = New DispatcherTimer With {.Interval = TimeSpan.FromMilliseconds(450)}
+            AddHandler AutoSearchTimer.Tick,
+            Sub(sender2 As Object, e2 As EventArgs)
+                AutoSearchTimer.Stop()
+                StartNewSearch()
+            End Sub
+        End If
         Static IsFirstLoaded As Boolean = False
         '不知道从 Initialized 改成 Loaded 会不会有问题，但用 Initialized 会导致初始的筛选器修改被覆盖回默认值
         If TargetInstance IsNot Nothing Then
-            '设置目标
-            ResetFilter() '重置筛选器
-            TextSearchVersion.Text = TargetInstance.Version.VanillaName
-            Dim GetTargetItemByName =
-            Function(Name As String) As MyComboBoxItem
-                For Each Item As MyComboBoxItem In ComboSearchLoader.Items
-                    If Item.Content = Name Then Return Item
-                Next
-                Return ComboSearchLoader.Items(0)
-            End Function
-            If TargetInstance.Version.ModLoaders.HasFlagF(ModLoaders.Forge) Then
-                ComboSearchLoader.SelectedItem = GetTargetItemByName("Forge")
-            ElseIf TargetInstance.Version.ModLoaders.HasFlagF(ModLoaders.Fabric) Then
-                ComboSearchLoader.SelectedItem = GetTargetItemByName("Fabric")
-            ElseIf TargetInstance.Version.ModLoaders.HasFlagF(ModLoaders.NeoForge) Then
-                ComboSearchLoader.SelectedItem = GetTargetItemByName("NeoForge")
-            End If
-            TargetInstance = Nothing
-            If TargetName IsNot Nothing Then
-                TextSearchName.Text = TargetName
-                TargetName = Nothing
-            End If
+            SuppressAutoSearch = True
+            Try
+                '设置目标
+                ResetFilterState()
+                EnsureVersionItem(TargetInstance.Version.VanillaName)
+                SelectedGameVersions.Add(TargetInstance.Version.VanillaName)
+                If TargetInstance.Version.ModLoaders.HasFlagF(ModLoaders.Forge) Then
+                    SelectedLoaders = ModLoaders.Forge
+                ElseIf TargetInstance.Version.ModLoaders.HasFlagF(ModLoaders.Fabric) Then
+                    SelectedLoaders = ModLoaders.Fabric
+                ElseIf TargetInstance.Version.ModLoaders.HasFlagF(ModLoaders.NeoForge) Then
+                    SelectedLoaders = ModLoaders.NeoForge
+                End If
+                TargetInstance = Nothing
+                If TargetName IsNot Nothing Then
+                    TextSearchName.Text = TargetName
+                    TargetName = Nothing
+                End If
+                RefreshFilterChips()
+            Finally
+                SuppressAutoSearch = False
+            End Try
             '如果已经完成请求，则重新开始
             If IsFirstLoaded Then StartNewSearch()
             ScrollToHome()
@@ -117,16 +137,24 @@ Public Class PageResource
                 TextSearchVersion.Items.Insert(1, New MyComboBoxItem With {.Content = HighestVersion})
             End If
         End If
+        RefreshFilterChips()
     End Sub
+
+    Private Sub EnsureVersionItem(Version As String)
+        If String.IsNullOrEmpty(Version) Then Return
+        For Each Item As MyComboBoxItem In TextSearchVersion.Items
+            If Item.Content.ToString = Version Then Return
+        Next
+        TextSearchVersion.Items.Add(New MyComboBoxItem With {.Content = Version})
+    End Sub
+
     Private Function LoaderInput() As ResourceSearcher.SearchRequest
         Dim Request As New ResourceSearcher.SearchRequest(PageType, Storage, (Page + 1) * PAGE_SIZE)
-        Dim GameVersion As String = If(TextSearchVersion.Text = "全部 (也可自行输入)", Nothing,
-            If(TextSearchVersion.Text.Contains(".") OrElse TextSearchVersion.Text.Contains("w"), TextSearchVersion.Text, Nothing))
         With Request
             .SearchText = TextSearchName.Text
-            .GameVersion = GameVersion
-            .Tag = ComboSearchTag.SelectedItem.Tag
-            .ModLoaders = If(PageType = ResourceTypes.Mod, Val(ComboSearchLoader.SelectedItem.Tag), ModLoaders.None)
+            .GameVersions = SelectedGameVersions.ToArray()
+            .Tags = SelectedTags.ToArray()
+            .ModLoaders = If(PageType = ResourceTypes.Mod, SelectedLoaders, ModLoaders.None)
             .Sources = CType(Val(ComboSearchSource.SelectedItem.Tag), ResourcePlatforms)
         End With
         Return Request
@@ -151,7 +179,8 @@ Public Class PageResource
             For Each Result In Storage.Results.GetRange(Index, Math.Min(Storage.Results.Count - Index, PAGE_SIZE))
                 PanProjects.Children.Add(Result.ToResourceItem(
                     ShowMcVersionDesc:=Loader.Input.GameVersion Is Nothing,
-                    ShowLoaderDesc:=Loader.Input.ModLoaders = ModLoaders.None AndAlso (PageType = ResourceTypes.Mod OrElse PageType = ResourceTypes.ModPack)))
+                    ShowLoaderDesc:=Loader.Input.ModLoaders = ModLoaders.None AndAlso (PageType = ResourceTypes.Mod OrElse PageType = ResourceTypes.ModPack),
+                    QuickInstallHandler:=AddressOf QuickInstall_Click))
             Next
             '页码
             CardPages.Visibility = If(Storage.Results.Count > 40 OrElse
@@ -225,38 +254,192 @@ Public Class PageResource
         If Loader.ShouldStart(LoaderInput()) Then Storage = New ResourceSearcher.SearchResult '避免连续搜索两次导致 ProjectStorage 引用丢失（#1311）
         Loader.Start()
     End Sub
-    Private Sub EnterTrigger(sender As Object, e As KeyEventArgs) Handles TextSearchName.KeyDown, TextSearchVersion.KeyDown
+    Private Sub EnterTrigger(sender As Object, e As KeyEventArgs) Handles TextSearchName.KeyDown
         If e.Key = Key.Enter Then StartNewSearch()
+    End Sub
+
+    '输入名字或修改筛选条件后自动重新搜索
+    Private Sub ScheduleAutoSearch()
+        If SuppressAutoSearch OrElse AutoSearchTimer Is Nothing Then Return
+        AutoSearchTimer.Stop()
+        AutoSearchTimer.Start()
+    End Sub
+    Private Sub TextSearchName_TextChanged(sender As Object, e As TextChangedEventArgs) Handles TextSearchName.TextChanged
+        ScheduleAutoSearch()
+    End Sub
+    Private Sub ComboSearchSource_SelectionChanged(sender As Object, e As SelectionChangedEventArgs) Handles ComboSearchSource.SelectionChanged
+        ScheduleAutoSearch()
     End Sub
 
     '重置按钮
     Private Sub ResetFilter() Handles BtnSearchReset.Click
+        SuppressAutoSearch = True
+        Try
+            ResetFilterState()
+            Loader.LastFinishedTime = 0 '要求强制重新开始
+        Finally
+            SuppressAutoSearch = False
+        End Try
+        StartNewSearch()
+    End Sub
+    Private Sub ResetFilterState()
         TextSearchName.Text = ""
-        TextSearchVersion.Text = "全部 (也可自行输入)"
-        TextSearchVersion.SelectedIndex = 0
+        SelectedGameVersions.Clear()
+        SelectedLoaders = ModLoaders.None
+        SelectedTags.Clear()
         ComboSearchSource.SelectedIndex = 0
-        ComboSearchTag.SelectedIndex = 0
-        ComboSearchLoader.SelectedIndex = 0
-        Loader.LastFinishedTime = 0 '要求强制重新开始
+        RefreshFilterChips()
     End Sub
 
-    '版本选择
-    '#3067：当下拉菜单展开时，程序会被 WPF 挂起，因而无法更新 Grid 布局，所以必须延迟到下拉菜单收起后才能更新
-    Private Sub TextSearchVersion_TextChanged() Handles TextSearchVersion.TextChanged
-        If Not TextSearchVersion.IsDropDownOpen Then UpdateSearchLoaderVisibility()
+    '筛选按钮与多选菜单
+    Private Sub ShowFilterMenu(Target As FrameworkElement, Menu As ContextMenu)
+        Menu.PlacementTarget = Target
+        Menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
+        Target.ContextMenu = Menu
+        Menu.IsOpen = True
     End Sub
-    Private Sub UpdateSearchLoaderVisibility() Handles TextSearchVersion.DropDownClosed
-        If PageType = ResourceTypes.Mod AndAlso (TextSearchVersion.Text.Contains(".") OrElse TextSearchVersion.Text.Contains("w")) Then
-            ComboSearchLoader.Visibility = Visibility.Visible
-            Grid.SetColumnSpan(TextSearchVersion, 1)
-        Else
-            ComboSearchLoader.Visibility = Visibility.Collapsed
-            Grid.SetColumnSpan(TextSearchVersion, 2)
-            ComboSearchLoader.SelectedIndex = 0
-        End If
+
+    Private Sub BtnFilterVersion_Click(sender As Object, e As MouseButtonEventArgs) Handles BtnFilterVersion.Click
+        Dim Menu As New ContextMenu
+        For Each ComboItem As MyComboBoxItem In TextSearchVersion.Items
+            Dim Version As String = If(ComboItem.Content, "").ToString
+            If Version = "" OrElse Version.StartsWithF("全部") OrElse Version.Contains("也可自行输入") Then Continue For
+            Dim Item As New MyMenuItem With {
+                .Header = Version, .IsCheckable = True, .IsChecked = SelectedGameVersions.Contains(Version),
+                .StaysOpenOnClick = True, .Padding = New Thickness(0, 2, 0, 2)}
+            AddHandler Item.Click,
+            Sub(s As Object, ee As RoutedEventArgs)
+                If Item.IsChecked Then
+                    If Not SelectedGameVersions.Contains(Version) Then SelectedGameVersions.Add(Version)
+                Else
+                    SelectedGameVersions.Remove(Version)
+                End If
+                RefreshFilterChips()
+                ScheduleAutoSearch()
+            End Sub
+            Menu.Items.Add(Item)
+        Next
+        ShowFilterMenu(BtnFilterVersion, Menu)
+    End Sub
+
+    Private Sub BtnFilterLoader_Click(sender As Object, e As MouseButtonEventArgs) Handles BtnFilterLoader.Click
+        Dim Menu As New ContextMenu
+        For Each ComboItem As MyComboBoxItem In ComboSearchLoader.Items
+            Dim Flag As ModLoaders = CType(Val(ComboItem.Tag), ModLoaders)
+            If Flag = ModLoaders.None Then Continue For
+            Dim Label As String = ComboItem.Content.ToString
+            Dim Item As New MyMenuItem With {
+                .Header = Label, .IsCheckable = True, .IsChecked = SelectedLoaders.HasFlagF(Flag),
+                .StaysOpenOnClick = True, .Padding = New Thickness(0, 2, 0, 2)}
+            AddHandler Item.Click,
+            Sub(s As Object, ee As RoutedEventArgs)
+                If Item.IsChecked Then
+                    SelectedLoaders = SelectedLoaders Or Flag
+                Else
+                    SelectedLoaders = SelectedLoaders And Not Flag
+                End If
+                RefreshFilterChips()
+                ScheduleAutoSearch()
+            End Sub
+            Menu.Items.Add(Item)
+        Next
+        ShowFilterMenu(BtnFilterLoader, Menu)
+    End Sub
+
+    Private Sub BtnFilterTag_Click(sender As Object, e As MouseButtonEventArgs) Handles BtnFilterTag.Click
+        Dim Menu As New ContextMenu
+        For Each ComboItem As MyComboBoxItem In ComboSearchTag.Items
+            Dim TagValue As String = If(ComboItem.Tag, "").ToString
+            If TagValue = "" Then Continue For
+            Dim Label As String = ComboItem.Content.ToString
+            Dim Item As New MyMenuItem With {
+                .Header = Label, .IsCheckable = True, .IsChecked = SelectedTags.Contains(TagValue),
+                .StaysOpenOnClick = True, .Padding = New Thickness(0, 2, 0, 2)}
+            AddHandler Item.Click,
+            Sub(s As Object, ee As RoutedEventArgs)
+                If Item.IsChecked Then
+                    If Not SelectedTags.Contains(TagValue) Then SelectedTags.Add(TagValue)
+                Else
+                    SelectedTags.Remove(TagValue)
+                End If
+                RefreshFilterChips()
+                ScheduleAutoSearch()
+            End Sub
+            Menu.Items.Add(Item)
+        Next
+        ShowFilterMenu(BtnFilterTag, Menu)
+    End Sub
+
+    Private Sub RefreshFilterChips()
+        If BtnFilterVersion Is Nothing Then Return
+        BtnFilterVersion.Text = If(SelectedGameVersions.Any, "版本：" & SelectedGameVersions.Join(" / "), "版本：全部")
+        BtnFilterLoader.Text = If(SelectedLoaders = ModLoaders.None, "加载器：任意", "加载器：" & SelectedLoaders.Flags.Join(" / "))
+        Dim Labels As New List(Of String)
+        For Each ComboItem As MyComboBoxItem In ComboSearchTag.Items
+            If SelectedTags.Contains(If(ComboItem.Tag, "").ToString) Then Labels.Add(ComboItem.Content.ToString)
+        Next
+        BtnFilterTag.Text = If(Labels.Any, "类型：" & Labels.Join(" / "), "类型：全部")
     End Sub
 
 #End Region
+
+    '一键安装（含自动补齐前置）
+    Private Sub QuickInstall_Click(sender As Object, e As EventArgs)
+        Try
+            Dim Item = TryCast(sender, MyResourceItem)
+            If Item Is Nothing Then Return
+            Dim Project As ResourceProject = TryCast(Item.Tag, ResourceProject)
+            If Project Is Nothing Then Return
+            Dim Type As ResourceTypes = ModInstaller.GetResourceType(Project)
+            If Type = 0 Then Return
+            Dim Instance As McInstance = McInstanceSelected
+            If Instance Is Nothing Then
+                Hint("请先选择一个游戏版本，再安装资源！", HintType.Red)
+                Return
+            End If
+            If Not Instance.IsLoaded Then Instance.Load()
+            Dim Folder As String = ModInstaller.GetTargetFolder(Instance, Type)
+            RunInNewThread(
+            Sub()
+                Try
+                    Dim Versions = ResourceVersion.FromProjectId(Project.Id, Project.Platform)
+                    Dim LocalFiles = ModInstaller.ScanLocalFiles(Folder, Type)
+                    Dim Best = ModInstaller.PickBestVersion(Versions, Instance, Type)
+                    If Best Is Nothing Then
+                        RunInUi(Sub() Hint($"游戏版本 {Instance.Name} 没有可安装的对应文件！", HintType.Red))
+                        Return
+                    End If
+                    Dim InstalledFile As ModInstaller.LocalFile = Nothing
+                    Dim InstalledVersion = ModInstaller.FindInstalledVersion(Versions.Where(Function(v) v.ResourceType = Type), LocalFiles, InstalledFile)
+                    Dim Dependencies = ModInstaller.ResolveDependencies(Project, Best, Instance, LocalFiles)
+                    RunInUi(
+                    Sub()
+                        Try
+                            Dim Message As String = ""
+                            If InstalledVersion IsNot Nothing AndAlso Not ModInstaller.IsSameVersion(Best, InstalledFile) Then
+                                Message &= $"当前已安装 {InstalledVersion.Display}，将替换为 {Best.Display}。" & vbCrLf
+                            End If
+                            If Dependencies.Any Then
+                                Message &= "还需要以下前置，将一并安装：" & vbCrLf &
+                                    Dependencies.Select(Function(d) "  · " & d.Version.FileName).Join(vbCrLf)
+                            End If
+                            If Message <> "" AndAlso MyMsgBox(Message, "安装确认", "继续", "取消") <> 1 Then Return
+                            ModInstaller.StartInstall(Instance, Project, Best, Dependencies,
+                                Sub() Item.SetQuickInstallAvailable(True, "已安装"))
+                        Catch ex As Exception
+                            Logger.Error(ex, "开始安装资源失败")
+                            Hint("安装失败：" & ex.Message, HintType.Red)
+                        End Try
+                    End Sub)
+                Catch ex As Exception
+                    Logger.Error(ex, "解析资源前置失败")
+                    RunInUi(Sub() Hint("解析前置失败：" & ex.Message, HintType.Red))
+                End Try
+            End Sub, "Quick Install Resource")
+        Catch ex As Exception
+            Logger.Error(ex, "一键安装资源失败")
+        End Try
+    End Sub
 
     '安装已有整合包按钮
     Private Sub BtnSearchInstallModPack_Click(sender As Object, e As EventArgs) Handles BtnSearchInstallModPack.Click

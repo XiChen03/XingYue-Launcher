@@ -271,11 +271,33 @@ GroupDone:
             Stack.Children.Add(New TextBlock With {.Text = "版本列表", .FontSize = 14, .HorizontalAlignment = HorizontalAlignment.Left, .Margin = New Thickness(6, 12, 0, 5)})
         End If
         '实例化每个元素
+        Dim InstallInstance As McInstance = GetInstallInstance()
         For Each Version In Versions
+            Dim InstallStatus As String = Nothing
+            Dim InstallHandler As MyIconButton.ClickEventHandler = Nothing
+            If InstallInstance IsNot Nothing AndAlso ModInstaller.GetSubFolder(Version.ResourceType) IsNot Nothing Then
+                Dim LocalFiles = GetInstallLocalFiles(InstallInstance, Version.ResourceType)
+                Dim InstalledFile As ModInstaller.LocalFile = Nothing
+                Dim SameTypeVersions = Versions.Where(Function(v) v.ResourceType = Version.ResourceType)
+                Dim InstalledVersion = ModInstaller.FindInstalledVersion(SameTypeVersions, LocalFiles, InstalledFile)
+                If InstalledVersion IsNot Nothing Then
+                    If ModInstaller.IsSameVersion(Version, InstalledFile) Then
+                        InstallStatus = If(InstalledFile.IsDisabled, "已禁用", "已安装")
+                    ElseIf InstalledFile IsNot Nothing AndAlso InstalledFile.IsDisabled Then
+                        InstallStatus = "已禁用其他版本"
+                    ElseIf Version.ReleaseDate > InstalledVersion.ReleaseDate Then
+                        InstallStatus = "可更新"
+                    Else
+                        InstallStatus = "已安装其他版本"
+                    End If
+                End If
+                InstallHandler = AddressOf InstallVersion_Click
+            End If
             If Not RestrictMcDownload AndAlso TargetResourceType = ResourceTypes.ModPack Then
                 Stack.Children.Add(Version.ToListItem(AddressOf Install_Click, AddressOf Save_Click, IsBadDisplay:=HasDuplicates))
             Else
-                Stack.Children.Add(Version.ToListItem(AddressOf Save_Click, IsBadDisplay:=HasDuplicates))
+                Stack.Children.Add(Version.ToListItem(AddressOf Save_Click, IsBadDisplay:=HasDuplicates,
+                    InstallButtonHandler:=InstallHandler, InstallStatus:=InstallStatus))
             End If
         Next
         Stack.Children.Add(New FrameworkElement With {.Height = 18})
@@ -302,6 +324,7 @@ GroupDone:
     Public Sub Init() Handles Me.PageEnter
         AniControlEnabled += 1
         Project = FrmMain.PageCurrent.Additional(0)
+        InstallLocalCache.Clear()
         PanBack.ScrollToHome()
 
         '重启加载器
@@ -374,9 +397,113 @@ GroupDone:
         End Try
     End Sub
     '资源下载；整合包另存为
+    Private InstallLocalCache As New Dictionary(Of String, List(Of ModInstaller.LocalFile))
+    Private Function GetInstallInstance() As McInstance
+        Dim Instance As McInstance = McInstanceSelected
+        If Instance Is Nothing Then Return Nothing
+        Try
+            If Not Instance.IsLoaded Then Instance.Load()
+        Catch ex As Exception
+            Logger.Warn(ex, "加载游戏版本信息失败")
+            Return Nothing
+        End Try
+        Return Instance
+    End Function
+    Private Function GetInstallLocalFiles(Instance As McInstance, Type As ResourceTypes) As List(Of ModInstaller.LocalFile)
+        Dim Folder As String = ModInstaller.GetTargetFolder(Instance, Type)
+        If Folder Is Nothing Then Return New List(Of ModInstaller.LocalFile)
+        Dim Key As String = Folder & "|" & CInt(Type)
+        Dim Result As List(Of ModInstaller.LocalFile) = Nothing
+        If Not InstallLocalCache.TryGetValue(Key, Result) Then
+            Result = ModInstaller.ScanLocalFiles(Folder, Type)
+            InstallLocalCache(Key) = Result
+        End If
+        Return Result
+    End Function
+    Private Shared Function GetVersionFromSender(Sender As Object) As ResourceVersion
+        If Sender Is Nothing Then Return Nothing
+        Dim Tag As Object = Nothing
+        Dim Item As MyListItem = TryCast(Sender, MyListItem)
+        If Item IsNot Nothing Then
+            Tag = Item.Tag
+        Else
+            Dim Current As DependencyObject = TryCast(Sender, DependencyObject)
+            Do While Current IsNot Nothing
+                Item = TryCast(Current, MyListItem)
+                If Item IsNot Nothing Then
+                    Tag = Item.Tag
+                    Exit Do
+                End If
+                Current = System.Windows.Media.VisualTreeHelper.GetParent(Current)
+            Loop
+        End If
+        Return TryCast(Tag, ResourceVersion)
+    End Function
+    '一键安装（含自动补齐前置）
+    Public Sub InstallVersion_Click(sender As Object, e As EventArgs)
+        Try
+            Dim SenderObject As FrameworkElement = TryCast(sender, FrameworkElement)
+            Dim Version As ResourceVersion = If(SenderObject Is Nothing, Nothing, TryCast(SenderObject.Tag, ResourceVersion))
+            If Version Is Nothing Then Return
+            Dim Instance As McInstance = McInstanceSelected
+            If Instance Is Nothing Then
+                Hint("请先选择一个游戏版本，再安装资源！", HintType.Red)
+                Return
+            End If
+            If ModInstaller.GetSubFolder(Version.ResourceType) Is Nothing Then
+                Hint("该资源类型不支持一键安装，请使用「另存为」。", HintType.Red)
+                Return
+            End If
+            If Not Instance.IsLoaded Then Instance.Load()
+            If Not ModInstaller.IsCompatible(Version, Instance) Then
+                Hint($"当前选择的游戏版本 {Instance.Name} 与该资源不兼容！", HintType.Red)
+                Return
+            End If
+            Dim TargetFolder As String = ModInstaller.GetTargetFolder(Instance, Version.ResourceType)
+            Dim TargetProject As ResourceProject = Project
+            RunInNewThread(
+            Sub()
+                Try
+                    Dim LocalFiles = ModInstaller.ScanLocalFiles(TargetFolder, Version.ResourceType)
+                    Dim AllVersions = ResourceVersion.FromProjectId(TargetProject.Id, TargetProject.Platform)
+                    Dim InstalledFile As ModInstaller.LocalFile = Nothing
+                    Dim InstalledVersion = ModInstaller.FindInstalledVersion(AllVersions.Where(Function(v) v.ResourceType = Version.ResourceType), LocalFiles, InstalledFile)
+                    Dim Dependencies = ModInstaller.ResolveDependencies(TargetProject, Version, Instance, LocalFiles)
+                    RunInUi(
+                    Sub()
+                        Try
+                            Dim Message As String = ""
+                            If InstalledVersion IsNot Nothing AndAlso Not ModInstaller.IsSameVersion(Version, InstalledFile) Then
+                                Message &= $"当前已安装 {InstalledVersion.Display}，将替换为 {Version.Display}。" & vbCrLf
+                            End If
+                            If Dependencies.Any Then
+                                Message &= "还需要以下前置，将一并安装：" & vbCrLf &
+                                    Dependencies.Select(Function(d) "  · " & d.Version.FileName).Join(vbCrLf)
+                            End If
+                            If Message <> "" AndAlso MyMsgBox(Message, "安装确认", "继续", "取消") <> 1 Then Return
+                            ModInstaller.StartInstall(Instance, TargetProject, Version, Dependencies,
+                                Sub()
+                                    InstallLocalCache.Clear()
+                                    UpdateFilterResult()
+                                End Sub)
+                        Catch ex As Exception
+                            Logger.Error(ex, "开始安装资源失败")
+                            Hint("安装失败：" & ex.Message, HintType.Red)
+                        End Try
+                    End Sub)
+                Catch ex As Exception
+                    Logger.Error(ex, "解析资源前置失败")
+                    RunInUi(Sub() Hint("解析前置失败：" & ex.Message, HintType.Red))
+                End Try
+            End Sub, "Resolve Resource Dependencies")
+        Catch ex As Exception
+            Logger.Error(ex, "安装资源失败")
+        End Try
+    End Sub
     Public Shared CachedFolder As New Dictionary(Of ResourceTypes, String) '仅在本次缓存的下载文件夹
     Public Sub Save_Click(sender As Object, e As EventArgs)
-        Dim File As ResourceVersion = If(TypeOf sender Is MyListItem, sender, sender.Parent).Tag
+        Dim File As ResourceVersion = GetVersionFromSender(sender)
+        If File Is Nothing Then Return
         RunInNewThread(
         Sub()
             Try

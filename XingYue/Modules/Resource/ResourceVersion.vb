@@ -338,7 +338,8 @@ Public Class ResourceVersion
     ''' 转为列表项。
     ''' </summary>
     Public Function ToListItem(ClickHandler As MyListItem.ClickEventHandler, Optional SaveAsButtonHandler As MyIconButton.ClickEventHandler = Nothing,
-                               Optional IsBadDisplay As Boolean = False) As MyVirtualizingElement(Of MyListItem)
+                               Optional IsBadDisplay As Boolean = False, Optional InstallButtonHandler As MyIconButton.ClickEventHandler = Nothing,
+                               Optional InstallStatus As String = Nothing) As MyVirtualizingElement(Of MyListItem)
         Return New MyVirtualizingElement(Of MyListItem)(
         Function()
             Dim Result As New MyListItem
@@ -355,6 +356,7 @@ Public Class ResourceVersion
                 '描述
                 .Info =
                 Iterator Function()
+                    If InstallStatus <> "" Then Yield InstallStatus
                     If ModLoaders <> ModLoaders.None Then Yield ModLoaders.Flags.Join("、"c)
                     If .Title <> PathUtils.GetFileNameWithoutExtension(FileName) Then Yield PathUtils.GetFileNameWithoutExtension(FileName)
                     If Dependencies.Any Then Yield $"{Dependencies.Count} 项前置"
@@ -364,12 +366,29 @@ Public Class ResourceVersion
                     If ReleaseType <> ReleaseTypes.Release Then Yield ReleaseTypeDisplay
                 End Function().Join("，"c)
 
-                '另存为按钮
+                '按钮
+                Dim BtnList As New List(Of MyIconButton)
+                If InstallButtonHandler IsNot Nothing Then
+                    Dim InstallText As String = "安装"
+                    If InstallStatus = "已安装" OrElse InstallStatus = "已禁用" Then
+                        InstallText = "重新安装"
+                    ElseIf InstallStatus = "可更新" Then
+                        InstallText = "更新"
+                    End If
+                    Dim BtnInstall As New MyIconButton With {
+                        .Logo = If(InstallText = "更新", Logo.IconButtonRefresh, Logo.IconButtonArrowDown),
+                        .ToolTip = InstallText}
+                    BtnInstall.Tag = Me
+                    AddHandler BtnInstall.Click, InstallButtonHandler
+                    BtnList.Add(BtnInstall)
+                End If
                 If SaveAsButtonHandler IsNot Nothing Then
                     Dim BtnSave As New MyIconButton With {.Logo = Logo.IconButtonSave, .ToolTip = "另存为"}
+                    BtnSave.Tag = Me
                     AddHandler BtnSave.Click, SaveAsButtonHandler
-                    .Buttons = {BtnSave}
+                    BtnList.Add(BtnSave)
                 End If
+                If BtnList.Any Then .Buttons = BtnList
 
             End With
             Return Result
